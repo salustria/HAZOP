@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Portal HAZOP-SIL · Consulta operativa</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="site-head">
+  <div class="top">
+    <a class="brand" href="#/">
+      <div class="logo">HZ</div>
+      <div><h1>Portal HAZOP-SIL · Consulta operativa</h1><p id="brandSub">Peligros, causas, consecuencias y salvaguardas por unidad</p></div>
+    </a>
+    <div class="search">
+      <input id="q" type="search" placeholder="Buscar en todas las unidades… ej. P-110, PSV-20201, fire" autocomplete="off">
+      <button id="clr" title="Limpiar" aria-label="Limpiar búsqueda">×</button>
+    </div>
+    <div class="langsw" id="langsw" role="group"></div>
+    <a class="head-link" href="admin" title="Acceso solo para administradores">Administrador</a>
+  </div>
+  <div class="crumbs hidden" id="crumbs"></div>
+</header>
+<div class="wrap" id="app"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

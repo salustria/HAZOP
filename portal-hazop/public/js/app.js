@@ -1,0 +1,140 @@
+// Consulta pública: portada de unidades, búsqueda global y visor por unidad
+import { createViewer, esc, devEs, fmtRev, critOf, critBadge } from './viewer.js';
+import { t, lang, locale, LANGS, setLang } from './i18n.js';
+import { tx } from './content-tr.js';
+
+// Textos fijos de la cabecera y selector de idioma
+document.documentElement.lang = lang;
+document.title = t('Portal HAZOP-SIL · Consulta operativa');
+document.querySelector('.brand h1').textContent = t('Portal HAZOP-SIL · Consulta operativa');
+document.getElementById('brandSub').textContent = t('Peligros, causas, consecuencias y salvaguardas por unidad');
+{ const clr = document.getElementById('clr'); clr.title = t('Limpiar'); clr.setAttribute('aria-label', t('Limpiar búsqueda')); }
+{ const a = document.querySelector('.head-link'); a.textContent = t('Administrador'); a.title = t('Acceso solo para administradores'); }
+{ const sw = document.getElementById('langsw'); sw.setAttribute('aria-label', t('Idioma'));
+  sw.innerHTML = Object.keys(LANGS).map(l => `<button type="button" data-lang="${l}" title="${LANGS[l]}" aria-pressed="${l === lang}" class="${l === lang ? 'on' : ''}">${l.toUpperCase()}</button>`).join('');
+  sw.onclick = e => { const b = e.target.closest('[data-lang]'); if (b && b.dataset.lang !== lang) setLang(b.dataset.lang); }; }
+
+const app = document.getElementById('app');
+const qInput = document.getElementById('q');
+const crumbs = document.getElementById('crumbs');
+let units = [], viewer = null, currentUnit = null, homeFilter = { text: '', area: '' };
+const unitCache = new Map();
+
+const api = async url => { const r = await fetch(url); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Error ' + r.status); return r.json(); };
+const parseHash = () => {
+  const [p, qs] = location.hash.replace(/^#/, '').split('?');
+  return { parts: (p || '/').split('/').filter(Boolean), params: new URLSearchParams(qs || '') };
+};
+
+async function route() {
+  const { parts, params } = parseHash();
+  if (parts[0] === 'u' && parts[1]) return showUnit(parts[1], params);
+  if (parts[0] === 'buscar') return showSearch(params.get('q') || '');
+  return showHome();
+}
+
+async function showHome() {
+  app._viewerAbort?.abort();
+  viewer = null; currentUnit = null;
+  crumbs.classList.add('hidden');
+  qInput.placeholder = t('Buscar en todas las unidades… ej. P-110, PSV-20201, fire');
+  qInput.value = '';
+  units = await api('/api/units');
+  const areas = [...new Set(units.map(u => u.area).filter(Boolean))].sort();
+  const pub = units.filter(u => u.published);
+  const tot = k => pub.reduce((a, u) => a + (u.stats?.[k] || 0), 0);
+  app.innerHTML = `
+    <div class="card hero">
+      <div><h2>${t('Unidades de proceso')}</h2><div class="meta">${t('Seleccione una unidad para consultar su HAZOP por nodo, por equipo o por nivel de riesgo. No requiere usuario.')}</div>
+        <div class="stats"><div class="stat"><b>${pub.length}<span style="font-size:13px;color:var(--muted)"> / ${units.length}</span></b><span>${t('unidades publicadas')}</span></div>
+        <div class="stat"><b>${tot('nodes')}</b><span>${t('nodos')}</span></div><div class="stat"><b>${tot('causes').toLocaleString(locale)}</b><span>${t('causas analizadas')}</span></div>
+        <div class="stat" style="box-shadow:inset 4px 0 0 var(--r1)"><b>${tot('high')}</b><span>${t('escenarios riesgo 1–2')}</span></div></div></div>
+      <div class="filters" style="padding:0">
+        <span><label class="l">${t('Filtrar')}</label><input type="search" id="uf" placeholder="${t('Código o nombre de unidad')}" value="${esc(homeFilter.text)}"></span>
+        ${areas.length ? `<span><label class="l">${t('Área')}</label><select id="ua"><option value="">${t('Todas')}</option>${areas.map(a => `<option${homeFilter.area === a ? ' selected' : ''}>${esc(a)}</option>`).join('')}</select></span>` : ''}
+      </div>
+    </div>
+    <div class="unitgrid" id="grid"></div>`;
+  const grid = document.getElementById('grid');
+  const draw = () => {
+    const ft = homeFilter.text.toLowerCase();
+    const list = units.filter(u => (!ft || (u.code + ' ' + u.name).toLowerCase().includes(ft)) && (!homeFilter.area || u.area === homeFilter.area))
+      .sort((a, b) => (!!b.published - !!a.published) || a.code.localeCompare(b.code));
+    grid.innerHTML = list.map(u => u.published ? `
+      <div class="unit pub">
+        <a class="unit-open" href="#/u/${esc(u.id)}" aria-label="${t('Abrir {u}', { u: esc(u.code) })}"></a>
+        <div class="code">${esc(u.code)}</div><div class="name">${esc(u.name)}</div><div class="area">${esc(u.area || '')}</div>
+        <div class="foot"><span class="pill ok">${t('Publicado')}</span><span class="pill">${t('{n} nodos', { n: u.stats.nodes })}</span><span class="pill">${t('{n} causas', { n: u.stats.causes })}</span>${u.stats.high ? `<span class="pill r">${t('{n} riesgo 1–2', { n: u.stats.high })}</span>` : ''}</div>
+        <div class="area">${esc(fmtRev(u.revision))} · ${t('actualizado {d}', { d: new Date(u.publishedAt).toLocaleDateString(locale) })}</div>
+        ${u.hasPdf ? `<a class="btn dl" href="/api/units/${encodeURIComponent(u.id)}/pdf" download title="${t('Descargar el documento HAZOP publicado (PDF)')}">⬇ ${t('Descargar')}</a>` : ''}
+      </div>` : `
+      <div class="unit pending"><div class="code">${esc(u.code)}</div><div class="name">${esc(u.name)}</div><div class="area">${esc(u.area || '')}</div>
+        <div class="foot"><span class="pill">${t('HAZOP pendiente de carga')}</span></div></div>`).join('') || `<div class="empty">${t('No hay unidades que coincidan.')}</div>`;
+  };
+  draw();
+  document.getElementById('uf').oninput = e => { homeFilter.text = e.target.value; draw(); };
+  const ua = document.getElementById('ua'); if (ua) ua.onchange = e => { homeFilter.area = e.target.value; draw(); };
+}
+
+async function showSearch(q) {
+  app._viewerAbort?.abort();
+  viewer = null; currentUnit = null;
+  crumbs.classList.remove('hidden');
+  crumbs.innerHTML = `<a href="#/">${t('Unidades')}</a> › ${t('Búsqueda global')}`;
+  qInput.value = q;
+  app.innerHTML = `<div class="empty">${t('Buscando…')}</div>`;
+  const { results } = await api('/api/search?q=' + encodeURIComponent(q));
+  const byUnit = {};
+  results.forEach(r => (byUnit[r.unit] = byUnit[r.unit] || []).push(r));
+  app.innerHTML = `<div class="card"><h2>${t('Resultados para “{q}” en todas las unidades', { q: esc(q) })}</h2>
+    <div class="meta">${t('{n} causa(s) en {m} unidad(es). Toque un resultado para abrirlo en su unidad.', { n: results.length + (results.length === 300 ? '+' : ''), m: Object.keys(byUnit).length })}</div></div>` +
+    (results.length ? Object.entries(byUnit).map(([uid, arr]) => `
+      <div class="devgroup"><span class="gw">${esc(arr[0].unitCode)}</span><h3>${esc(arr[0].unitName)}</h3><span class="en">${t('{n} resultado(s)', { n: arr.length })}</span>
+        <a class="btn" href="#/u/${esc(uid)}?q=${encodeURIComponent(q)}">${t('Ver todo en la unidad')}</a></div>
+      ${arr.slice(0, 15).map(r => `<a class="sc" data-k="${critOf(r.rs || [])?.k || ''}" style="display:block;text-decoration:none;color:inherit" href="#/u/${esc(uid)}?q=${encodeURIComponent(q)}">
+        <div class="schead"><div class="grow"><div class="lbl">${esc(devEs(r.dev))} · ${t('Nodo {n}', { n: r.node })} · ${esc(tx(r.nodeName))}</div><div class="cause">${esc(tx(r.cause))}</div></div>
+        ${critBadge(critOf(r.rs || []))}</div></a>`).join('')}`).join('')
+      : `<div class="empty">${t('Sin coincidencias en las unidades publicadas.')}</div>`);
+}
+
+async function showUnit(id, params) {
+  try {
+    if (!unitCache.has(id)) {
+      app.innerHTML = `<div class="empty">${t('Cargando HAZOP…')}</div>`;
+      const [d, sif] = await Promise.all([api('/api/units/' + encodeURIComponent(id)), api('/api/units/' + encodeURIComponent(id) + '/sif').catch(() => null)]);
+      unitCache.set(id, { ...d, sif });
+    } else if (currentUnit !== id) {
+      // Los documentos SIF pueden cargarse mientras la página está abierta: se vuelven a pedir al entrar a la unidad
+      const sif = await api('/api/units/' + encodeURIComponent(id) + '/sif').catch(() => null);
+      if (sif) unitCache.get(id).sif = sif;
+    }
+  } catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)} · <a href="#/">${t('Volver')}</a></div>`; return; }
+  const d = unitCache.get(id);
+  const q = params.get('q') || '';
+  if (currentUnit === id && viewer) { if (q !== viewer.state.q) viewer.setQuery(q); qInput.value = q; return; }
+  currentUnit = id;
+  crumbs.classList.remove('hidden');
+  crumbs.innerHTML = `<a href="#/">${t('Unidades')}</a> › <b>${esc(d.unit.code)}</b> ${esc(d.unit.name)} <span class="doc">· ${esc(d.unit.docTitle || '')} · ${esc(fmtRev(d.unit.revision))}</span>`;
+  qInput.placeholder = t('Buscar en {u}… equipo, instrumento o texto', { u: d.unit.code });
+  qInput.value = q;
+  viewer = createViewer(app, structuredClone({ nodes: d.nodes, scenarios: d.scenarios, equipment: d.equipment, sif: d.sif }), {
+    sifDocUrl: (doc, page) => `/api/units/${encodeURIComponent(id)}/sif/docs/${encodeURIComponent(doc)}#page=${page || 1}`,
+    initial: { q, node: +params.get('node') || undefined },
+    unit: d.unit,
+    onQuery: v => { qInput.value = v; history.replaceState(null, '', `#/u/${id}${v ? '?q=' + encodeURIComponent(v) : ''}`); },
+    onQueryCleared: () => { qInput.value = ''; history.replaceState(null, '', `#/u/${id}`); },
+  });
+}
+
+let tmr;
+qInput.addEventListener('input', () => {
+  clearTimeout(tmr);
+  tmr = setTimeout(() => {
+    const v = qInput.value.trim();
+    if (viewer) viewer.setQuery(v);
+    else if (v.length >= 2) location.hash = '#/buscar?q=' + encodeURIComponent(v);
+  }, 300);
+});
+document.getElementById('clr').onclick = () => { qInput.value = ''; if (viewer) viewer.setQuery(''); else location.hash = '#/'; };
+window.addEventListener('hashchange', route);
+route();

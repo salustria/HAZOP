@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Administración · Portal HAZOP-SIL</title>
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<header class="site-head">
+  <div class="top">
+    <a class="brand" href="./"><div class="logo">HZ</div><div><h1>Portal HAZOP-SIL · Administración</h1><p>Carga y publicación de estudios HAZOP por unidad</p></div></a>
+    <div id="who" class="hidden" style="display:flex;gap:10px;align-items:center;font-size:13px">
+      <span id="whoName"></span><a class="head-link" href="./" target="_blank">Ver consulta pública ↗</a><button class="head-link" id="logout" style="background:none;cursor:pointer">Cerrar sesión</button>
+    </div>
+  </div>
+  <nav class="tabs hidden" id="adminTabs">
+    <button data-tab="units" class="on">Unidades</button>
+    <button data-tab="audit">Registro de cambios</button>
+  </nav>
+</header>
+
+<!-- Login -->
+<div class="login" id="loginView">
+  <div class="card">
+    <h2>Acceso de administrador</h2>
+    <p class="meta">Solo para el personal responsable de cargar los estudios HAZOP. La consulta operativa no requiere usuario.</p>
+    <form id="loginForm">
+      <div class="field"><label for="lu">Usuario</label><input id="lu" type="text" autocomplete="username" required></div>
+      <div class="field"><label for="lp">Contraseña</label><input id="lp" type="password" autocomplete="current-password" required></div>
+      <button class="btn primary" style="width:100%;justify-content:center;padding:11px" type="submit">Ingresar</button>
+      <div class="msg err" id="loginMsg"></div>
+    </form>
+  </div>
+</div>
+
+<!-- Panel -->
+<div class="wrap hidden" id="panel">
+  <section id="tab-units">
+    <div class="stats" id="kpis" style="margin:0 0 12px"></div>
+    <div class="card">
+      <div class="toolbar">
+        <input type="search" id="filter" placeholder="Filtrar unidades…" style="min-width:220px">
+        <select id="statusFilter"><option value="">Todos los estados</option><option value="pub">Publicadas</option><option value="draft">Borrador por revisar</option><option value="none">Sin HAZOP</option></select>
+        <span style="margin-left:auto;display:flex;gap:8px">
+          <button class="btn" id="bulkBtn">Importar lista de unidades</button>
+          <button class="btn primary" id="newBtn">+ Nueva unidad</button>
+        </span>
+      </div>
+      <div style="overflow:auto">
+        <table class="units"><thead><tr><th>Código</th><th>Unidad</th><th class="hide-m">Área</th><th>Estado</th><th class="hide-m">Publicado</th><th class="hide-m">Contenido</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+      </div>
+    </div>
+  </section>
+  <section id="tab-audit" class="hidden">
+    <div class="card"><h2>Registro de cambios</h2><p class="meta">Quién cargó, publicó o retiró cada estudio (últimos 200 eventos). Útil para control documental y auditorías PSM.</p>
+      <table class="units audit"><thead><tr><th>Fecha</th><th>Usuario</th><th>Acción</th><th>Detalle</th></tr></thead><tbody id="auditRows"></tbody></table></div>
+  </section>
+</div>
+
+<!-- Vista previa de borrador -->
+<div id="previewWrap" class="hidden">
+  <div class="preview-banner"><span id="previewTitle">VISTA PREVIA — borrador no publicado</span>
+    <span style="display:flex;gap:8px"><button class="btn" id="previewClose">← Volver al panel</button><button class="btn primary" id="previewPublish">Publicar esta versión</button></span></div>
+  <div class="wrap" id="previewRoot"></div>
+</div>
+
+<div id="modal" class="modal-bg hidden"></div>
+<script type="module" src="js/admin.js"></script>
+</body>
+</html>

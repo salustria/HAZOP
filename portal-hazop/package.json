@@ -1,0 +1,29 @@
+{
+  "name": "portal-hazop-sil",
+  "version": "1.0.0",
+  "description": "Portal de consulta operativa de estudios HAZOP-SIL (PHAWorks) con panel de administrador",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "crear-admin": "node scripts/crear-admin.js",
+    "importar-sif": "node scripts/importar-sif.js",
+    "reprocesar-sif": "node scripts/reprocesar-sif.js"
+  },
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.5",
+    "express-session": "^1.19.0",
+    "helmet": "^8.3.0",
+    "multer": "^2.5.0",
+    "pdfjs-dist": "^4.10.38"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "private": true
+}
