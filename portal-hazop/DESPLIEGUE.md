@@ -8,25 +8,28 @@ No. Esas plataformas sirven para páginas estáticas y funciones cortas, y el po
 
 | El portal necesita… | Netlify / Vercel |
 |---|---|
-| **Guardar archivos de forma permanente** en `data/`: HAZOP publicados, PDF, documentos SIF, usuarios, auditoría | Sus funciones no guardan nada: lo que se escribe se borra en cada ejecución |
-| **Recibir PDF de hasta 60 MB** desde el panel de administrador | Aceptan unos 4,5 MB (Vercel) o 6 MB (Netlify) por envío |
+| **Recibir PDF de hasta 50 MB** desde el panel de administrador | Aceptan unos 4,5 MB (Vercel) o 6 MB (Netlify) por envío |
 | **Procesar PDF grandes**: el de FCC tiene 373 páginas | Las funciones se cortan a los 10–60 segundos |
 | **Sesión de administrador** que se mantiene en el servidor | Cada petición puede ir a una instancia distinta |
 
-Para usarlas habría que reescribir buena parte del portal: guardar archivos en Vercel Blob o Netlify Blobs, usar una base de datos y subir los PDF por partes. Es un trabajo grande y frágil.
+El almacenamiento ya está en Supabase, pero los límites de tamaño y de tiempo seguirían impidiendo cargar los PDF desde el panel.
 
 ## Opciones que sí funcionan
 
-### 1. Recomendada: un servicio que ejecute Node con disco permanente
+### 1. Recomendada: Render (u otro servicio Node) + Supabase
 
-Ejemplos: Render, Railway, Fly.io, o un servidor de la empresa (Azure, una máquina virtual). El portal funciona sin cambios:
+Desde diciembre de 2026 el portal guarda todo en Supabase: PostgreSQL para los datos y las sesiones, y Storage (bucket privado `hazop-pdfs`) para los PDF. Ya no necesita disco permanente, así que funciona en el plan gratuito de Render aunque el servidor se reinicie.
 
-- Comando de arranque: `npm start`
-- Un disco permanente montado y `DATA_DIR` apuntando a él
-- Variables de entorno:
+- Comando de compilación: `npm install` · Comando de arranque: `npm start`
+- Variables de entorno (Render → Environment):
+  - `DATABASE_URL`: cadena del **Session pooler** de Supabase (Connect → Session pooler). La conexión directa es solo IPv6 y Render no la alcanza
+  - `SUPABASE_URL` y `SUPABASE_SERVICE_KEY` (clave service_role)
   - `SESSION_SECRET`: una clave larga y aleatoria
-  - `COOKIE_SECURE=1`: con HTTPS
-- Copiar la carpeta `data/` actual a ese disco, o volver a cargar los PDF desde el panel
+  - `ADMIN_USER` y `ADMIN_PASSWORD` (mín. 10 caracteres), y opcionalmente `ADMIN_NAME`: crean el primer administrador si todavía no hay ninguno. Si ya existe, no se modifica
+  - `COOKIE_SECURE` no hace falta en Render: se activa sola
+- Las tablas y el bucket se crean solos en el primer arranque (`supabase/schema.sql`)
+- Los datos de la versión anterior (`data/`) se suben una vez desde una PC con `npm run migrar-datos`
+- Plan gratuito de Supabase: 500 MB de base y 1 GB de Storage, de sobra para el uso actual (unos 50 MB). El proyecto se pausa tras 7 días sin actividad; las visitas al portal cuentan como actividad
 
 ### 2. Netlify o Vercel solo para consulta, sin panel de administrador
 

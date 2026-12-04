@@ -12,7 +12,8 @@ para cargar los PDF exportados desde PHAWorks.
 
 ## Requisitos
 
-- [Node.js](https://nodejs.org) 18 o superior (LTS recomendado).
+- [Node.js](https://nodejs.org) 20 o superior (LTS recomendado).
+- Un proyecto de [Supabase](https://supabase.com): base de datos PostgreSQL y Storage. Ahí se guardan las unidades, los HAZOP procesados, los PDF, los administradores, las sesiones y la bitácora.
 - Visual Studio Code (opcional, para editar).
 
 ## Puesta en marcha (en VS Code)
@@ -22,15 +23,44 @@ para cargar los PDF exportados desde PHAWorks.
 
    ```bash
    npm install
-   npm run crear-admin      # crea el usuario administrador (pide usuario, nombre y contraseña)
+   cp .env.example .env     # y complete los valores (ver abajo)
    npm start
    ```
+
+   Al arrancar, el servidor crea las tablas (`supabase/schema.sql`), el bucket privado `hazop-pdfs`
+   y, si todavía no hay ningún administrador, lo crea con `ADMIN_USER` y `ADMIN_PASSWORD`.
 
 3. Abra en el navegador:
    - Consulta operativa: <http://localhost:3000>
    - Administración: <http://localhost:3000/admin>
 
 Para desarrollo con recarga automática: `npm run dev` o `F5` (configuración incluida en `.vscode/launch.json`).
+
+### Variables de entorno (`.env` en local, *Environment* en Render)
+
+| Variable | Obligatoria | Uso |
+|---|---|---|
+| `DATABASE_URL` | Sí | Supabase → **Connect** → *Session pooler* (URI). La conexión directa es solo IPv6 y no funciona en Render |
+| `SUPABASE_URL` | Sí | `https://<proyecto>.supabase.co` |
+| `SUPABASE_SERVICE_KEY` | Sí | Clave **service_role** (Project Settings → API). Solo en el servidor; nunca en el navegador |
+| `SESSION_SECRET` | Sí | Clave larga y aleatoria para firmar la cookie de sesión |
+| `ADMIN_USER`, `ADMIN_PASSWORD` | Para el 1.er arranque | Crean el primer administrador si la tabla está vacía. Si ya existe uno, no se modifica |
+| `ADMIN_NAME` | No | Nombre visible del primer administrador |
+| `COOKIE_SECURE` | No | `1` con HTTPS. En Render ya se activa sola (`0` la desactiva) |
+| `SUPABASE_BUCKET` | No | Nombre del bucket (por defecto `hazop-pdfs`) |
+| `PORT` | No | 3000 por defecto. Render la define sola |
+
+### Migrar los datos de la versión anterior (una sola vez)
+
+Si tiene una carpeta `data/` de la versión anterior (archivos JSON y PDF en disco):
+
+```bash
+npm run migrar-datos
+```
+
+Sube los administradores (con su misma contraseña), las unidades, los HAZOP publicados y en borrador,
+los PDF, los documentos SIF y la bitácora. Compara lo guardado con los JSON originales y se niega a
+correr una segunda vez (`-- --force` reintenta y omite lo que ya existe). Después, `data/` ya no se usa.
 
 ## Flujo del administrador
 
@@ -84,8 +114,12 @@ portal-hazop/
 ├── server.js              # Servidor Express: API pública, login, API de administración
 ├── parser/phaworks.js     # Lectura del PDF PHAWorks → nodos y escenarios (JSON)
 ├── parser/sif.js          # Lectura de SRS y Verificación SIL (PDF) → lista de SIF
+├── lib/db.js              # Conexión a PostgreSQL (Supabase) y bitácora
+├── lib/storage.js         # PDF en Supabase Storage (bucket privado)
+├── lib/hazop-store.js     # Unidades y revisiones HAZOP en tablas (borrador → publicado → historial)
 ├── lib/sif-store.js       # Documentos SIF de cada unidad (carga, reemplazo, unión)
-├── scripts/crear-admin.js # Alta / cambio de contraseña de administradores
+├── supabase/schema.sql    # Tablas (se ejecuta solo al arrancar; idempotente)
+├── scripts/migrar-datos.js# Migración única de data/ (versión anterior) a Supabase
 ├── scripts/importar-sif.js# Carga de documentos SIF desde la terminal
 ├── scripts/reprocesar-sif.js# Vuelve a leer los documentos SIF ya cargados
 ├── public/
@@ -98,14 +132,28 @@ portal-hazop/
 │       ├── notes-view.js  # Pestaña Notas HAZOP
 │       ├── app.js         # Lógica de la consulta pública
 │       └── admin.js       # Lógica del panel de administración
-└── data/                  # Se crea al iniciar (NO subir a repositorios)
-    ├── catalog.json       # Catálogo de unidades y estado de publicación
-    ├── users.json         # Administradores (contraseñas con hash bcrypt)
-    ├── units/*.json       # HAZOP procesado de cada unidad (borrador / publicado)
-    ├── pdf/*.pdf          # PDF originales cargados (solo el de la revisión publicada se puede descargar)
-    ├── sif/<unidad>/      # Documentos SIF (PDF visibles en la consulta) e index.json con las SIF extraídas
-    └── audit.log          # Registro de cambios
+└── .env                   # Credenciales locales (NO subir a repositorios; ver .env.example)
 ```
+
+### Dónde se guarda cada cosa (Supabase)
+
+| Dato | Tabla / Storage |
+|---|---|
+| Administradores (hash bcrypt) | `admin_users` |
+| Unidades | `units` |
+| Cada PDF HAZOP cargado (borrador, publicado, historial) | `hazop_revisions` |
+| Nodos | `hazop_nodes` |
+| Causas, con su desviación, notas y recomendaciones | `hazop_causes` |
+| Consecuencias y riesgo (severidad, probabilidad, nivel) | `hazop_consequences` |
+| Salvaguardas | `hazop_safeguards` |
+| Documentos SIF y SIF extraídas | `sif_documents` |
+| Bitácora | `audit_log` |
+| Sesiones de administrador | `session` |
+| PDF originales | Storage, bucket privado `hazop-pdfs` (`hazop/<unidad>/…`, `sif/<unidad>/…`) |
+
+Todas las tablas tienen RLS activado y ninguna política: la API pública de Supabase no puede leerlas.
+El portal entra con `DATABASE_URL` y la clave service_role. Los PDF se entregan a través del servidor,
+nunca con enlaces directos al bucket.
 
 ## Compatibilidad del lector de PDF
 
@@ -119,8 +167,8 @@ advertencias y el borrador no debe publicarse sin revisión.
 
 - Instalar en un servidor de la intranet; ejecutar como servicio (p. ej. `pm2` o NSSM en Windows).
 - Publicar detrás de IIS / nginx con **HTTPS** y definir `COOKIE_SECURE=1`.
-- Variables opcionales: `PORT` (3000), `DATA_DIR` (carpeta de datos), `SESSION_SECRET`.
-- Respaldar periódicamente la carpeta `data/`.
+- Variables: ver la tabla de arriba.
+- Respaldos: Supabase hace copias diarias de la base en los planes de pago. En el plan gratuito, exporte periódicamente con `pg_dump` y descargue el bucket.
 - La consulta es libre **dentro de la red donde se publique**: no la exponga a Internet sin la
   autorización de Seguridad de la Información, porque contiene información confidencial de proceso.
 
