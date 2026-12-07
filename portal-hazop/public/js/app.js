@@ -100,16 +100,17 @@ async function showSearch(q) {
       : `<div class="empty">${t('Sin coincidencias en las unidades publicadas.')}</div>`);
 }
 
-// Documentos HAZOP de la unidad: el principal y el de cada paquete. El abierto queda resaltado.
+// Selector de documento en una línea: HAZOP principal (botón) o uno de los paquetes (lista). El abierto queda resaltado.
 function docBar(u, cur) {
-  const pdf = d => d.hasPdf ? `<a class="docpdf" href="/api/units/${encodeURIComponent(d.id)}/pdf" download title="${t('Descargar el documento HAZOP publicado (PDF)')}" aria-label="${t('Descargar')} ${esc(d.code)}">⬇ PDF</a>` : '';
-  const card = (d, main) => `<div class="doccard ${main ? 'main' : 'pkg'}${d.id === cur ? ' on' : ''}">
-    <a class="docopen" href="#/u/${esc(u.id)}${main ? '' : '/' + esc(d.id)}"${d.id === cur ? ' aria-current="page"' : ''}>
-      <span class="doccode">${esc(d.code)}</span><span class="docname">${esc(d.name)}</span>
-      <span class="docmeta">${t('{n} nodos', { n: d.stats.nodes })} · ${t('{n} causas', { n: d.stats.causes })}${d.stats.high ? ` · <b>${t('{n} riesgo 1–2', { n: d.stats.high })}</b>` : ''} · ${esc(fmtRev(d.revision))}</span></a>${pdf(d)}</div>`;
-  return `<section class="docbar" aria-label="${t('Documentos HAZOP de la unidad')}">
-    <div class="docgrp"><h3><span class="dockind main">${t('HAZOP principal')}</span></h3>${u.published ? card(u, true) : `<div class="doccard none">${t('HAZOP principal pendiente de carga')}</div>`}</div>
-    <div class="docgrp grow"><h3><span class="dockind pkg">${t('HAZOP de paquetes ({n})', { n: u.packages.length })}</span></h3><div class="docgrid">${u.packages.map(p => card(p, false)).join('')}</div></div></section>`;
+  const d = [u, ...u.packages].find(x => x.id === cur), isPkg = cur !== u.id;
+  const short = n => String(n || '').replace(/^PAQUETE\s+(DEL|DE LA|DE)\s+/i, '');
+  return `<nav class="docbar" aria-label="${t('Documentos HAZOP de la unidad')}">
+    ${u.published ? `<a class="docopt main${isPkg ? '' : ' on'}" href="#/u/${esc(u.id)}"${isPkg ? '' : ' aria-current="page"'}>${t('HAZOP principal')}</a>` : `<span class="docopt off">${t('HAZOP principal pendiente de carga')}</span>`}
+    <select class="docopt pkg${isPkg ? ' on' : ''}" data-pkg aria-label="${t('HAZOP de paquetes ({n})', { n: u.packages.length })}">
+      ${isPkg ? '' : `<option value="" selected>${t('HAZOP de paquetes ({n})', { n: u.packages.length })}</option>`}
+      ${u.packages.map(p => `<option value="${esc(p.id)}"${p.id === cur ? ' selected' : ''}>${esc(p.code)} · ${esc(short(p.name))}</option>`).join('')}</select>
+    ${d?.stats ? `<span class="docmeta">${t('{n} nodos', { n: d.stats.nodes })} · ${t('{n} causas', { n: d.stats.causes })} · ${esc(fmtRev(d.revision))}</span>` : ''}
+    ${d?.hasPdf ? `<a class="docpdf" href="/api/units/${encodeURIComponent(d.id)}/pdf" download title="${t('Descargar el documento HAZOP publicado (PDF)')}">⬇ PDF</a>` : ''}</nav>`;
 }
 
 // #/u/<unidad> = HAZOP principal · #/u/<unidad>/<paquete> = HAZOP del paquete
@@ -146,6 +147,7 @@ async function showUnit(uid, pkg, params) {
   qInput.value = q;
   app.innerHTML = `${u.packages.length ? docBar(u, id) : ''}<div></div>`;
   vroot = app.lastElementChild;
+  const sel = app.querySelector('[data-pkg]'); if (sel) sel.onchange = () => { if (sel.value) location.hash = `#/u/${uid}/${sel.value}`; };
   viewer = createViewer(vroot, structuredClone({ nodes: d.nodes, scenarios: d.scenarios, equipment: d.equipment, ...(isPkg ? {} : { sif: d.sif }) }), {
     sifDocUrl: (doc, page) => `/api/units/${encodeURIComponent(uid)}/sif/docs/${encodeURIComponent(doc)}#page=${page || 1}`,
     initial: { q, node: +params.get('node') || undefined },

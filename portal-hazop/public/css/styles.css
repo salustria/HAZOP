@@ -144,7 +144,7 @@ mark{background:#ffe48a;padding:0 1px;border-radius:2px}
 .infobox{background:#eef4fb;border:1px solid #c9dcf0;border-radius:10px;padding:10px 12px;font-size:13px}
 .nodebar{display:flex;align-items:center;gap:10px;padding:10px 16px;margin-bottom:12px}
 .nodebar label.l{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
-.nodebar select{flex:1;max-width:560px;font-size:15px;padding:8px 10px;border-radius:10px}
+.nodebar select{flex:1;min-width:0;max-width:560px;font-size:15px;padding:8px 10px;border-radius:10px}
 .nodegroup{margin-top:22px;border-top:2px solid var(--line);padding-top:12px}
 
 /* ---------- portada: unidades ---------- */
@@ -164,29 +164,17 @@ mark{background:#ffe48a;padding:0 1px;border-radius:2px}
 .unit.pending{cursor:default;opacity:.62;background:#fafaf8}
 .unit.pending:hover{box-shadow:none;border-color:var(--line)}
 
-/* ---------- unidad: HAZOP principal y de paquetes ---------- */
-.docbar{display:flex;gap:18px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:14px}
-.docgrp{flex:0 0 250px;min-width:0;display:flex;flex-direction:column}.docgrp.grow{flex:1;border-left:1px solid var(--line);padding-left:18px}
-.docgrp h3{margin:0 0 8px;font-size:12px}
-.dockind{display:inline-block;border-radius:6px;padding:3px 9px;font-weight:700;color:#fff}
-.dockind.main{background:var(--brand2)}.dockind.pkg{background:#2f5f9e}
-.docgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(225px,1fr));gap:8px}
-.doccard{--c:var(--brand2);position:relative;display:flex;flex-direction:column;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:9px;padding:8px 10px;background:#fff}
-.doccard.pkg{--c:#2f5f9e}
-.doccard:hover{border-color:var(--c)}
-.doccard.on{background:#e6efe9;border-color:var(--c);box-shadow:0 0 0 1px var(--c)}.doccard.pkg.on{background:#e3ecf7}
-.doccard.none{color:var(--muted);font-size:13px;--c:var(--line)}
-.docopen{display:flex;flex-direction:column;gap:2px;color:inherit;text-decoration:none}
-.docopen::after{content:"";position:absolute;inset:0;border-radius:inherit}
-.doccode{font-family:ui-monospace,Consolas,monospace;font-weight:800;font-size:14px;color:var(--c);padding-right:48px}
-.docname{font-size:12px;line-height:1.3}
-.docmeta{font-size:11.5px;color:var(--muted)}.docmeta b{color:#8f1f18}
-.docpdf{position:absolute;z-index:1;top:7px;right:8px;font-size:11.5px;font-weight:700;text-decoration:none;color:var(--c)}
-.docpdf:hover{text-decoration:underline}
-@media (max-width:900px){
-  .docbar{flex-direction:column;gap:12px}.docgrp{flex:none}.docgrp.grow{border-left:0;padding-left:0}
-  .docgrid{display:flex;overflow-x:auto;padding:2px 2px 6px}.docgrid .doccard{flex:0 0 220px}
-}
+/* ---------- unidad: selector HAZOP principal / paquetes ---------- */
+.docbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.docopt{--c:var(--brand2);font:inherit;font-size:14px;font-weight:600;line-height:20px;padding:7px 14px;border:1px solid var(--line);border-radius:8px;background-color:var(--panel);color:var(--c);text-decoration:none}
+.docopt.pkg{--c:#2f5f9e;min-width:0;cursor:pointer;max-width:min(460px,100%);text-overflow:ellipsis}
+.docopt:not(.off):hover{border-color:var(--c)}
+.docopt.on{background-color:var(--c);border-color:var(--c);color:#fff}
+.docopt option{background:#fff;color:var(--ink);font-weight:400}
+.docopt.off{color:var(--muted);font-weight:400}
+.docmeta{font-size:12.5px;color:var(--muted);margin-left:6px}
+.docpdf{font-size:12.5px;font-weight:600;text-decoration:none}.docpdf:hover{text-decoration:underline}
+@media (max-width:900px){.docopt{flex:1 1 100%;width:100%;text-align:center}.docopt.pkg{max-width:none;text-align:left}}
 
 /* ---------- admin ---------- */
 table.units tr.pkgrow td{background:#f7fafd}table.units tr.pkgrow td:first-child{padding-left:26px}

@@ -73,8 +73,8 @@ correr una segunda vez (`-- --force` reintenta y omite lo que ya existe). Despu�
 ## HAZOP principal y HAZOP de paquetes
 
 Una unidad puede tener, además de su HAZOP principal, el HAZOP de cada uno de sus paquetes (ej. FCC-RG1 y
-FCC-H-002, RG1-K-001…). Al entrar a la unidad se ven en dos grupos: **HAZOP principal** (verde) y **HAZOP de
-paquetes** (azul). La búsqueda global indica de qué paquete es cada resultado.
+FCC-H-002, RG1-K-001…). Al entrar a la unidad se elige el documento en una línea: botón **HAZOP principal**
+(verde) o lista **HAZOP de paquetes** (azul). La búsqueda global indica de qué paquete es cada resultado.
 
 - Se cargan con **+ Paquetes** en la fila de la unidad (uno o varios PDF). El código y el nombre salen del PDF.
 - Cada paquete tiene su propio borrador, publicación e historial. El HAZOP principal no se reemplaza.
