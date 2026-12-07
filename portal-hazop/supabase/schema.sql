@@ -24,6 +24,11 @@ create table if not exists units (
   created_at timestamptz not null default now()
 );
 
+-- Paquetes: el HAZOP de un paquete (p. ej. FCC-H-002) es una fila "hija" de su unidad. Así tiene su propio
+-- borrador, publicación e historial, y en la consulta se muestra dentro de la unidad. null = unidad de proceso.
+alter table units add column if not exists parent_id text references units(id) on delete cascade;
+create index if not exists units_parent on units (parent_id);
+
 -- ---------- revisiones HAZOP (un PDF PHAWorks cargado = una revisión) ----------
 -- status: draft (borrador por revisar) · published (visible en la consulta) · archived (historial)
 create table if not exists hazop_revisions (

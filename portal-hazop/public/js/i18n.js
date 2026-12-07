@@ -23,6 +23,8 @@ const EN = {
   'Abrir {u}': 'Open {u}', 'Publicado': 'Published', '{n} nodos': '{n} nodes', '{n} causas': '{n} causes', '{n} riesgo 1–2': '{n} risk 1–2',
   'actualizado {d}': 'updated {d}', 'Descargar': 'Download', 'Descargar el documento HAZOP publicado (PDF)': 'Download the published HAZOP document (PDF)',
   'HAZOP pendiente de carga': 'HAZOP not yet uploaded', 'No hay unidades que coincidan.': 'No matching units.',
+  'HAZOP principal': 'Main HAZOP', 'HAZOP de paquetes ({n})': 'Package HAZOPs ({n})', 'HAZOP principal pendiente de carga': 'Main HAZOP not yet uploaded', 'Documentos HAZOP de la unidad': 'Unit HAZOP documents',
+  'Paquete': 'Package', '+ {n} paquete(s)': '+ {n} package(s)', 'Ver en paquete {c}': 'View in package {c}', 'Ver en HAZOP principal': 'View in main HAZOP', 'Unidad no encontrada.': 'Unit not found.',
   'Unidades': 'Units', 'Búsqueda global': 'Global search', 'Buscando…': 'Searching…', 'Cargando HAZOP…': 'Loading HAZOP…', 'Volver': 'Back',
   'Resultados para “{q}” en todas las unidades': 'Results for “{q}” across all units',
   '{n} causa(s) en {m} unidad(es). Toque un resultado para abrirlo en su unidad.': '{n} cause(s) in {m} unit(s). Tap a result to open it in its unit.',

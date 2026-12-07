@@ -24,9 +24,14 @@ const COLS = [
   { n: 'close', h: 'CLOSING DATE', opt: true },
   { n: 'notes', h: 'NOTES', d: 14, def: 748 },
 ];
+// Encabezados en español (ej. paquete FCC-Z-004) → su equivalente en inglés
+const HDR_ES = { 'DESVIACIÓN': 'DEVIATION', CAUSAS: 'CAUSES', CONSECUENCIAS: 'CONSEQUENCES', SEVERIDAD: 'SEVERITY', SALVAGUARDAS: 'SAFEGUARDS', PROBABILIDAD: 'LIKELIHOOD',
+  RIESGO: 'RISK', RECOMENDACIONES: 'RECOMMENDATIONS', RESPONSABLE: 'ACTION RESP.', 'FECHA CIERRE': 'CLOSING DATE', NOTAS: 'NOTES', 'ACTION RESPONSIBLE': 'ACTION RESP.' };
+const hdrText = s => { const x = s.trim(); return HDR_ES[x] || x; };
 const CAT_CODES = ['SAF', 'ECO', 'ENV', 'LOC', 'REP'];
-const CONT = /\(\s*c\s*o\s*n\s*t\s*\.?\s*\)?|\(\s*cont\.?\s*$/g;
-const isCont = t => /\(\s*c\s*o\s*n\s*t/.test(t);
+// Marca de continuación "(cont.)". No confundir con "(control valve)", "(contamination…"
+const CONT = /\(\s*c\s*o\s*n\s*t(?!\s*[a-z])\s*\.?\s*\)?|\(\s*cont\.?\s*$/g;
+const isCont = t => /\(\s*c\s*o\s*n\s*t(?!\s*[a-z])/.test(t);
 
 const clean = t => (t || '').replace(/\s+/g, ' ').trim().replace(/([A-Z0-9])- ([A-Z0-9])/g, '$1-$2').replace(/\b([A-Z]{2,5}) -(\d{3,})/g, '$1-$2');
 const dropDots = t => t.replace(/\.\.\.$/, '').trim();
@@ -56,7 +61,7 @@ async function pageLines(page) {
   for (const it of tc.items) {
     if (!it.str || !it.str.trim()) continue;
     const t = pdfjs.Util.transform(vp.transform, it.transform);
-    items.push({ x: t[4], y: t[5], s: it.str });
+    items.push({ x: t[4], y: t[5], s: it.str, w: it.width });
   }
   items.sort((a, b) => a.y - b.y || a.x - b.x);
   const lines = [];
@@ -113,6 +118,60 @@ function colOf(bounds, x) {
   return col;
 }
 
+// ---------- Columnas según las líneas dibujadas de la tabla ----------
+// Líneas verticales de la página: [x, y inicial, y final] en las mismas coordenadas que los textos.
+async function verticalRules(page) {
+  const { OPS: O, Util: U } = pdfjs;
+  const ol = await page.getOperatorList();
+  const base = page.getViewport({ scale: 1 }).transform, stack = [], out = [];
+  let m = base, pts = [];
+  const flush = () => {
+    if (pts.length > 1) {
+      const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+      const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      if (x1 - x0 < 2.5 && y1 - y0 > 5) out.push([(x0 + x1) / 2, y0, y1]);
+    }
+    pts = [];
+  };
+  const add = (x, y) => pts.push(U.applyTransform([x, y], m));
+  ol.fnArray.forEach((f, i) => {
+    const a = ol.argsArray[i];
+    if (f === O.save) stack.push(m);
+    else if (f === O.restore) m = stack.pop() || base;
+    else if (f === O.transform) m = U.transform(m, a);
+    else if (f === O.constructPath) {
+      const [ops, c] = a; let k = 0;
+      for (const o of ops) {
+        if (o === O.rectangle) { flush(); add(c[k], c[k + 1]); add(c[k] + c[k + 2], c[k + 1] + c[k + 3]); flush(); k += 4; }
+        else if (o === O.moveTo) { flush(); add(c[k], c[k + 1]); k += 2; }
+        else if (o === O.lineTo) { add(c[k], c[k + 1]); k += 2; }
+        else if (o === O.curveTo) k += 6;
+        else if (o === O.curveTo2 || o === O.curveTo3) k += 4;
+      }
+      flush();
+    }
+  });
+  return out;
+}
+// Bordes exactos de columna: las líneas que cruzan la fila de encabezados. Devuelve null si la tabla no
+// las trae o si algún encabezado obligatorio no cae en su propia columna (se usa entonces el método anterior).
+function ruledBoundaries(hdrLine, rules) {
+  const xs = [];
+  for (const [x] of rules.filter(([, y0, y1]) => y0 < hdrLine.y - 3 && y1 > hdrLine.y + 2).sort((a, b) => a[0] - b[0])) if (!xs.length || x - xs[xs.length - 1] > 4) xs.push(x);
+  const out = xs.map(x => ({ n: '_', x }));
+  for (const it of hdrLine.items) {
+    const s = hdrText(it.s); let i = -1;
+    while (i + 1 < xs.length && xs[i + 1] <= it.x + 1.5) i++;
+    const c = COLS.find(c => isHdr(s, c.h) || (c.also || []).some(h => isHdr(s, h)) || (c.alt || []).includes(s));
+    if (!c) continue;
+    if (i < 0 || (out[i].n !== '_' && out[i].n !== c.n)) return null;
+    out[i].n = c.n;
+  }
+  return COLS.filter(c => !c.opt).every(c => out.some(b => b.n === c.n)) ? out : null;
+}
+// Une los fragmentos de una misma celda; los contiguos van sin espacio ("XV" + "-12861")
+const joinCell = its => its.reduce((t, it, i) => { const p = its[i - 1]; return t + (p && it.x - (p.x + p.w) > 0.8 ? ' ' : '') + it.s; }, '').replace(/\s+/g, ' ').trim();
+
 export async function parsePhaworks(buffer, onProgress) {
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), verbosity: 0, isEvalSupported: false }).promise;
   const nodes = new Map();
@@ -120,7 +179,7 @@ export async function parsePhaworks(buffer, onProgress) {
   const warnings = [];
   const meta = { title: '', company: '', facility: '', revision: '', pages: doc.numPages };
   const cur = { node: null, param: null, gw: null, dev: null };
-  let lastCause = null, lastCons = null, worksheetPages = 0;
+  let lastCause = null, lastCons = null, worksheetPages = 0, allRuled = true, cover = '';
 
   // 1.ª pasada: páginas de hojas de trabajo, bloques Nodo/Parámetro y su encabezado.
   // Se reconocen por "Node: (n)" + fila de encabezados (GUIDEWORD … CAUSES), sin
@@ -130,6 +189,8 @@ export async function parsePhaworks(buffer, onProgress) {
     if (onProgress && pn % 25 === 0) onProgress(pn, doc.numPages);
     const page = await doc.getPage(pn);
     const lines = await pageLines(page);
+    if (pn === 1) cover = (await page.getTextContent()).items.map(i => i.str).join(' ').replace(/\s+/g, ' ');   // en el orden del documento
+    const rules = lines.some(l => /^Node:\s*\(\d+\)/.test(l.text)) ? await verticalRules(page) : [];
     page.cleanup();
     if (!lines.length) continue;
     const first = lines[0].text;
@@ -137,7 +198,7 @@ export async function parsePhaworks(buffer, onProgress) {
     const full = lines.map(l => l.text).join('\n');
     if (!meta.company) { const m = full.match(/(?:Company|Compañía):\s*(.+?)(?:\s+(?:Page|Página):|\s+\d+ of|\n)/); if (m) meta.company = m[1].trim(); }
     if (!meta.facility) { const m = full.match(/(?:Facility|Instalación):\s*(\S+)/); if (m) meta.facility = m[1]; }
-    if (!lines.some(l => /^Node:\s*\(\d+\)/.test(l.text)) || !lines.some(l => /GUIDEWORD|^GW\b/.test(l.text) && /CAUSES/.test(l.text))) continue;
+    if (!lines.some(l => /^Node:\s*\(\d+\)/.test(l.text)) || !lines.some(l => /GUIDEWORD|^GW\b/.test(l.text) && /CAUS[EA]S/.test(l.text))) continue;
     const pm = full.match(/(?:Page|Página):\s*(\d+)\s*of/) || full.match(/(\d+)\s*of\s*\d+\s*(?:Page|Página):/);
     if (!pm) continue;
     const pageNo = +pm[1];
@@ -164,7 +225,7 @@ export async function parsePhaworks(buffer, onProgress) {
         if (t.startsWith('Drawings:')) b.drawings.push(t.replace('Drawings:', '').trim());
         else if (t.startsWith('Parameter:')) b.param = t.replace('Parameter:', '').trim();
         else if (/^\d{4,}-/.test(t) && !b.hdr) b.drawings.push(t);
-        else if (/CAUSES/.test(t)) { b.hdr = lines[j]; break; }
+        else if (/CAUS[EA]S/.test(t) && /CONSE/.test(t)) { b.hdr = lines[j]; break; }
       }
       if (!b.hdr) continue;
       // Histograma de inicios de texto por formato de encabezado
@@ -173,15 +234,20 @@ export async function parsePhaworks(buffer, onProgress) {
       const hist = hists.get(key);
       for (const l of lines) if (l.y > b.hdr.y + 4 && l.y < b.endY) for (const it of l.items) { const x = Math.round(it.x); hist.set(x, (hist.get(x) || 0) + 1); }
     }
-    pages.push({ lines, pageNo, blocks });
+    pages.push({ lines, pageNo, blocks, rules });
   }
 
   // 2.ª pasada: asignación de textos a columnas y reconstrucción de escenarios.
-  for (const { lines, pageNo, blocks } of pages) {
+  for (const { lines, pageNo, blocks, rules } of pages) {
     for (const b of blocks) {
       const { endY, drawings, param, hdr } = b;
       if (!hdr) { warnings.push(`Pág. ${pageNo}: no se encontró el encabezado de columnas del nodo ${b.node}.`); continue; }
-      const bounds = boundaries(hdr, hists.get(hdrKey(hdr)));
+      const ruled = ruledBoundaries(hdr, rules);
+      if (!ruled) allRuled = false;
+      const bounds = ruled || boundaries(hdr, hists.get(hdrKey(hdr)));
+      // Hojas impresas a menor escala (ej. FCC-K-001): la separación entre párrafos se reduce igual que la letra
+      const cw = hdr.items.find(i => i.s.trim() === 'CAUSES')?.w;
+      const k = ruled && cw && cw < 35 ? cw / 37 : 1, gap = 13.5 * k;
       if (!nodes.has(b.node)) nodes.set(b.node, { id: b.node, name: b.name, drawings: [], pages: [] });
       const nd = nodes.get(b.node);
       drawings.forEach(d => { if (!nd.drawings.includes(d)) nd.drawings.push(d); });
@@ -191,16 +257,16 @@ export async function parsePhaworks(buffer, onProgress) {
       const cols = Object.fromEntries(COLS.map(c => [c.n, []]));
       for (const l of lines) {
         if (l.y <= hdr.y + 4 || l.y >= endY) continue;
-        if (l.y < hdr.y + 9 && l.items.every(i => i.x > 600)) continue;
+        if (!ruled && l.y < hdr.y + 9 && l.items.every(i => i.x > 600)) continue;
         const per = {};
-        for (const it of l.items) { const c = colOf(bounds, it.x); if (c) (per[c] = per[c] || []).push(it.s.trim()); }
-        for (const [c, ws] of Object.entries(per)) cols[c].push([l.y, ws.join(' ')]);
+        for (const it of l.items) { const c = colOf(bounds, it.x); if (c && c !== '_') (per[c] = per[c] || []).push(it); }
+        for (const [c, ws] of Object.entries(per)) cols[c].push([l.y, ruled ? joinCell(ws) : ws.map(i => i.s.trim()).join(' ')]);
       }
-      const gws = paragraphs(cols.gw), devs = paragraphs(cols.dev);
+      const gws = paragraphs(cols.gw, gap), devs = paragraphs(cols.dev, gap);
       const at = (arr, y) => { let g = null; for (const [t, s] of arr) if (t <= y + 2) g = s; return g; };
       const tokAt = (c, y, tol = 3) => { const f = cols[c].find(([t]) => Math.abs(t - y) < tol); return f ? f[1] : null; };
-      const causes = paragraphs(cols.cause), conss = paragraphs(cols.cons), sgs = paragraphs(cols.sg);
-      const notes = paragraphs(cols.notes), recs = paragraphs(cols.rec);
+      const causes = paragraphs(cols.cause, gap), conss = paragraphs(cols.cons, gap), sgs = paragraphs(cols.sg, gap);
+      const notes = paragraphs(cols.notes, gap), recs = paragraphs(cols.rec, gap);
 
       const pageCauses = [];
       causes.forEach(([y, text], ci) => {
@@ -252,15 +318,33 @@ export async function parsePhaworks(buffer, onProgress) {
       for (const [y, t0] of notes) {
         const sc = causeAt(y); if (!sc) continue;
         const text = t0.replace(CONT, '');
-        if (text.startsWith('...') || !sc.notes || sc.notes.slice(0, 15) !== clean(text).slice(0, 15))
+        // Se omite solo lo repetido: la misma nota, o su encabezado "(cont.)" en la página siguiente
+        const same = sc.notes.slice(0, 15) === clean(text).slice(0, 15);
+        if (text.startsWith('...') || !sc.notes || !(same && (isCont(t0) || sc.notes.includes(dropDots(clean(text))))))
           sc.notes = clean(dropDots(sc.notes) + ' ' + text.replace(/^\.+/, ''));
       }
       for (const [y, text] of recs) { const sc = causeAt(y); if (sc) sc.recs = clean(sc.recs + ' ' + text.replace(CONT, '')); }
     }
   }
-  if (!worksheetPages) throw new Error('El PDF no contiene hojas de trabajo PHAWorks reconocibles (se buscan páginas con "Node: (n)" y la fila de encabezados "GUIDEWORD/GW … CAUSES").');
-  return postprocess({ meta, nodes: [...nodes.values()].sort((a, b) => a.id - b.id), scenarios, warnings, worksheetPages });
+  if (!worksheetPages) throw new Error('El PDF no contiene hojas de trabajo PHAWorks reconocibles (se buscan páginas con "Node: (n)" y la fila de encabezados "GUIDEWORD/GW … CAUSES/CAUSAS").');
+  meta.package = packageInfo(meta.title, cover);
+  return postprocess({ meta, allRuled, nodes: [...nodes.values()].sort((a, b) => a.id - b.id), scenarios, warnings, worksheetPages });
 }
+
+// Si el estudio es de un paquete (título "… FCC-H-002 PACKAGE" / "PAQUETE … (FCC-Z-004)"), devuelve { code, name }:
+// los tags del título y el nombre que figura en la portada del informe. Si no es de un paquete, null.
+function packageInfo(title, cover) {
+  if (!/\b(PACKAGE|PAQUETE)\b/i.test(title)) return null;
+  const TAG = /\b(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,4}-[A-Z]{1,4}-\d{3}\b/g;
+  const code = [...new Set(title.match(TAG) || [])].join(' / ');
+  const m = cover.match(/HAZOP\/SIL\s+(PAQUETE\b.{3,160}?)\s+Documento electr/i);
+  let name = (m ? m[1] : '').replace(/(?<=[A-Z0-9])\s*-\s*(?=[A-Z0-9])/g, '-').replace(/\bD EL\b/g, 'DEL').replace(/([‘“])\s+/g, '$1').replace(/\s+([’”])/g, '$1');
+  if ((name.match(TAG) || []).length <= 1) name = name.replace(TAG, '').replace(/\(\s*\)/g, '');
+  return { code, name: name.replace(/\s+/g, ' ').trim() };
+}
+// Hojas en español: palabra guía y parámetro se llevan a su clave en inglés (la que usan los filtros). El resto queda como en el PDF.
+const GW_ES = { 'Más': 'More', Menos: 'Less', Inverso: 'Inverse', Diferente: 'Different than', 'Pérdida': 'Loss of', Parte: 'Part of' };
+const PARAM_ES = { Flujo: 'Flow', 'Presión': 'Pressure', Nivel: 'Level', Temperatura: 'Temperature', 'Composición': 'Composition', 'Contaminación': 'Contamination', Servicios: 'Service' };
 
 // ---------- Post-proceso: normalización, reparación de palabras y tags ----------
 const GW = [['Differe', 'Different than'], ['Invers', 'Inverse'], ['Inver', 'Inverse'], ['...se', 'Inverse'], ['Misdire', 'Misdirected'],
@@ -296,6 +380,9 @@ function postprocess(d) {
   };
   const eqIndex = new Map();
   S.forEach((s, i) => {
+    const ge = Object.keys(GW_ES).find(k => (s.gw || '').startsWith(k)); if (ge) s.gw = GW_ES[ge];
+    const pe = Object.keys(PARAM_ES).find(k => (s.param || '').startsWith(k)); if (pe) s.param = PARAM_ES[pe];
+    s.cons.forEach(c => c.sg.forEach(x => { if (/^[_–—]+$/.test(x.a2 || '')) x.a2 = '-'; }));   // guion escrito con otro carácter = sin crédito
     const g = s.gw || ''; const hit = GW.find(([k]) => g.startsWith(k)); if (hit) s.gw = hit[1];
     const dv = s.dev || '';
     const m = dv.match(/Part of Contaminatio(\S+?)\.? n$/);
@@ -330,7 +417,8 @@ function postprocess(d) {
   };
   if (d.stats.causes === 0) d.warnings.push('No se extrajo ninguna causa: revise que el PDF sea una exportación PHAWorks con texto (no escaneado).');
   const noRisk = cons.filter(c => !c.risk).length;
-  if (cons.length && noRisk / cons.length > 0.9) d.warnings.push('Más del 90 % de las consecuencias no tiene nivel de riesgo: el formato de columnas podría ser distinto al calibrado.');
-  delete d.worksheetPages;
+  if (d.allRuled && cons.length && cons.every(c => !c.risk && !c.sev && !c.lik)) d.warnings.push('El estudio no asigna nivel de riesgo a ninguna consecuencia (columnas SEV, LH y RISK vacías en el PDF).');
+  else if (cons.length && noRisk / cons.length > 0.9) d.warnings.push('Más del 90 % de las consecuencias no tiene nivel de riesgo: el formato de columnas podría ser distinto al calibrado.');
+  delete d.worksheetPages; delete d.allRuled;
   return d;
 }

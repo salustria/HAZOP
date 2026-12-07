@@ -70,6 +70,23 @@ correr una segunda vez (`-- --force` reintenta y omite lo que ya existe). Despu�
 4. **Revisar borrador** → se ve exactamente como lo verán los operadores. Verifique al menos un nodo contra el PDF.
 5. **Publicar** → queda visible en la consulta. La revisión anterior se registra en el historial.
 
+## HAZOP principal y HAZOP de paquetes
+
+Una unidad puede tener, además de su HAZOP principal, el HAZOP de cada uno de sus paquetes (ej. FCC-RG1 y
+FCC-H-002, RG1-K-001…). Al entrar a la unidad se ven en dos grupos: **HAZOP principal** (verde) y **HAZOP de
+paquetes** (azul). La búsqueda global indica de qué paquete es cada resultado.
+
+- Se cargan con **+ Paquetes** en la fila de la unidad (uno o varios PDF). El código y el nombre salen del PDF.
+- Cada paquete tiene su propio borrador, publicación e historial. El HAZOP principal no se reemplaza.
+- Un PDF con el código de un paquete existente queda como nueva revisión de ese paquete.
+- En la base, un paquete es una fila de `units` con `parent_id` = unidad. Las SIF se muestran con el HAZOP principal.
+
+Desde la terminal (`--publicar` omite la revisión del borrador; después reinicie el portal):
+
+```bash
+npm run importar-paquetes -- fcc-rg1 [--publicar] "HAZOP FCC-H-002.pdf" "HAZOP RG1-K-001.pdf"
+```
+
 ## Pestaña SIF
 
 Cada unidad tiene una pestaña **SIF** con sus Funciones Instrumentadas de Seguridad, armada a partir de los
@@ -117,9 +134,11 @@ portal-hazop/
 ├── lib/db.js              # Conexión a PostgreSQL (Supabase) y bitácora
 ├── lib/storage.js         # PDF en Supabase Storage (bucket privado)
 ├── lib/hazop-store.js     # Unidades y revisiones HAZOP en tablas (borrador → publicado → historial)
+├── lib/hazop-upload.js    # Carga de un PDF HAZOP como borrador (unidad o paquete)
 ├── lib/sif-store.js       # Documentos SIF de cada unidad (carga, reemplazo, unión)
 ├── supabase/schema.sql    # Tablas (se ejecuta solo al arrancar; idempotente)
 ├── scripts/migrar-datos.js# Migración única de data/ (versión anterior) a Supabase
+├── scripts/importar-paquetes.js # Carga de HAZOP de paquetes desde la terminal
 ├── scripts/importar-sif.js# Carga de documentos SIF desde la terminal
 ├── scripts/reprocesar-sif.js# Vuelve a leer los documentos SIF ya cargados
 ├── public/
@@ -140,7 +159,7 @@ portal-hazop/
 | Dato | Tabla / Storage |
 |---|---|
 | Administradores (hash bcrypt) | `admin_users` |
-| Unidades | `units` |
+| Unidades y paquetes (`parent_id`) | `units` |
 | Cada PDF HAZOP cargado (borrador, publicado, historial) | `hazop_revisions` |
 | Nodos | `hazop_nodes` |
 | Causas, con su desviación, notas y recomendaciones | `hazop_causes` |
@@ -159,8 +178,8 @@ nunca con enlaces directos al bucket.
 
 El lector está calibrado para las hojas **HAZOP/SIL WORKSHEETS** exportadas por **PHAWorks (Primatech)**
 con columnas: GUIDEWORD, DEVIATION, CAUSES, A1, CONSEQUENCES, CAT, SEVERITY, SAFEGUARDS, A2, LIKELIHOOD,
-RISK, REF#/RECOMMENDATIONS, NOTES. Detecta la posición de las columnas en cada página, por lo que tolera
-desplazamientos. Si un PDF tiene otro formato (otro software, PDF escaneado), la carga mostrará
+RISK, REF#/RECOMMENDATIONS, NOTES, en inglés o en español. Toma los bordes de cada columna de las líneas dibujadas
+en la tabla; si el PDF no las trae, los estima por la posición de los textos. Si un PDF tiene otro formato (otro software, PDF escaneado), la carga mostrará
 advertencias y el borrador no debe publicarse sin revisión.
 
 ## Despliegue en la red interna (recomendado)

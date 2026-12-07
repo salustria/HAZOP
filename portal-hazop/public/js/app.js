@@ -17,8 +17,10 @@ document.getElementById('brandSub').textContent = t('Peligros, causas, consecuen
 const app = document.getElementById('app');
 const qInput = document.getElementById('q');
 const crumbs = document.getElementById('crumbs');
-let units = [], viewer = null, currentUnit = null, homeFilter = { text: '', area: '' };
-const unitCache = new Map();
+let units = [], viewer = null, currentDoc = null, homeFilter = { text: '', area: '' };
+const unitCache = new Map();   // datos de cada documento HAZOP abierto (unidad o paquete)
+let vroot = null;
+const closeViewer = () => { vroot?._viewerAbort?.abort(); vroot = null; };
 
 const api = async url => { const r = await fetch(url); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Error ' + r.status); return r.json(); };
 const parseHash = () => {
@@ -28,21 +30,22 @@ const parseHash = () => {
 
 async function route() {
   const { parts, params } = parseHash();
-  if (parts[0] === 'u' && parts[1]) return showUnit(parts[1], params);
+  if (parts[0] === 'u' && parts[1]) return showUnit(parts[1], parts[2], params);
   if (parts[0] === 'buscar') return showSearch(params.get('q') || '');
   return showHome();
 }
 
 async function showHome() {
-  app._viewerAbort?.abort();
-  viewer = null; currentUnit = null;
+  closeViewer();
+  viewer = null; currentDoc = null;
   crumbs.classList.add('hidden');
   qInput.placeholder = t('Buscar en todas las unidades… ej. P-110, PSV-20201, fire');
   qInput.value = '';
   units = await api('/api/units');
   const areas = [...new Set(units.map(u => u.area).filter(Boolean))].sort();
-  const pub = units.filter(u => u.published);
-  const tot = k => pub.reduce((a, u) => a + (u.stats?.[k] || 0), 0);
+  const isPub = u => u.published || u.packages.length > 0;
+  const pub = units.filter(isPub), docs = units.flatMap(u => [u, ...u.packages]).filter(d => d.published);
+  const tot = k => docs.reduce((a, u) => a + (u.stats?.[k] || 0), 0);
   app.innerHTML = `
     <div class="card hero">
       <div><h2>${t('Unidades de proceso')}</h2><div class="meta">${t('Seleccione una unidad para consultar su HAZOP por nodo, por equipo o por nivel de riesgo. No requiere usuario.')}</div>
@@ -59,13 +62,13 @@ async function showHome() {
   const draw = () => {
     const ft = homeFilter.text.toLowerCase();
     const list = units.filter(u => (!ft || (u.code + ' ' + u.name).toLowerCase().includes(ft)) && (!homeFilter.area || u.area === homeFilter.area))
-      .sort((a, b) => (!!b.published - !!a.published) || a.code.localeCompare(b.code));
-    grid.innerHTML = list.map(u => u.published ? `
+      .sort((a, b) => (isPub(b) - isPub(a)) || a.code.localeCompare(b.code));
+    grid.innerHTML = list.map(u => isPub(u) ? `
       <div class="unit pub">
         <a class="unit-open" href="#/u/${esc(u.id)}" aria-label="${t('Abrir {u}', { u: esc(u.code) })}"></a>
         <div class="code">${esc(u.code)}</div><div class="name">${esc(u.name)}</div><div class="area">${esc(u.area || '')}</div>
-        <div class="foot"><span class="pill ok">${t('Publicado')}</span><span class="pill">${t('{n} nodos', { n: u.stats.nodes })}</span><span class="pill">${t('{n} causas', { n: u.stats.causes })}</span>${u.stats.high ? `<span class="pill r">${t('{n} riesgo 1–2', { n: u.stats.high })}</span>` : ''}</div>
-        <div class="area">${esc(fmtRev(u.revision))} · ${t('actualizado {d}', { d: new Date(u.publishedAt).toLocaleDateString(locale) })}</div>
+        <div class="foot">${u.published ? `<span class="pill ok">${t('Publicado')}</span><span class="pill">${t('{n} nodos', { n: u.stats.nodes })}</span><span class="pill">${t('{n} causas', { n: u.stats.causes })}</span>` : `<span class="pill">${t('HAZOP principal pendiente de carga')}</span>`}${u.packages.length ? `<span class="pill b">${t('+ {n} paquete(s)', { n: u.packages.length })}</span>` : ''}${u.stats?.high ? `<span class="pill r">${t('{n} riesgo 1–2', { n: u.stats.high })}</span>` : ''}</div>
+        ${u.published ? `<div class="area">${esc(fmtRev(u.revision))} · ${t('actualizado {d}', { d: new Date(u.publishedAt).toLocaleDateString(locale) })}</div>` : ''}
         ${u.hasPdf ? `<a class="btn dl" href="/api/units/${encodeURIComponent(u.id)}/pdf" download title="${t('Descargar el documento HAZOP publicado (PDF)')}">⬇ ${t('Descargar')}</a>` : ''}
       </div>` : `
       <div class="unit pending"><div class="code">${esc(u.code)}</div><div class="name">${esc(u.name)}</div><div class="area">${esc(u.area || '')}</div>
@@ -77,8 +80,8 @@ async function showHome() {
 }
 
 async function showSearch(q) {
-  app._viewerAbort?.abort();
-  viewer = null; currentUnit = null;
+  closeViewer();
+  viewer = null; currentDoc = null;
   crumbs.classList.remove('hidden');
   crumbs.innerHTML = `<a href="#/">${t('Unidades')}</a> › ${t('Búsqueda global')}`;
   qInput.value = q;
@@ -90,39 +93,65 @@ async function showSearch(q) {
     <div class="meta">${t('{n} causa(s) en {m} unidad(es). Toque un resultado para abrirlo en su unidad.', { n: results.length + (results.length === 300 ? '+' : ''), m: Object.keys(byUnit).length })}</div></div>` +
     (results.length ? Object.entries(byUnit).map(([uid, arr]) => `
       <div class="devgroup"><span class="gw">${esc(arr[0].unitCode)}</span><h3>${esc(arr[0].unitName)}</h3><span class="en">${t('{n} resultado(s)', { n: arr.length })}</span>
-        <a class="btn" href="#/u/${esc(uid)}?q=${encodeURIComponent(q)}">${t('Ver todo en la unidad')}</a></div>
-      ${arr.slice(0, 15).map(r => `<a class="sc" data-k="${critOf(r.rs || [])?.k || ''}" style="display:block;text-decoration:none;color:inherit" href="#/u/${esc(uid)}?q=${encodeURIComponent(q)}">
-        <div class="schead"><div class="grow"><div class="lbl">${esc(devEs(r.dev))} · ${t('Nodo {n}', { n: r.node })} · ${esc(tx(r.nodeName))}</div><div class="cause">${esc(tx(r.cause))}</div></div>
+        ${[...new Map(arr.map(r => [r.pkg || '', r.pkgCode])).entries()].sort().map(([p, c]) => `<a class="btn" href="#/u/${esc(uid)}${p ? '/' + esc(p) : ''}?q=${encodeURIComponent(q)}">${p ? t('Ver en paquete {c}', { c: esc(c) }) : arr.some(r => r.pkg) ? t('Ver en HAZOP principal') : t('Ver todo en la unidad')}</a>`).join(' ')}</div>
+      ${arr.slice(0, 15).map(r => `<a class="sc" data-k="${critOf(r.rs || [])?.k || ''}" style="display:block;text-decoration:none;color:inherit" href="#/u/${esc(uid)}${r.pkg ? '/' + esc(r.pkg) : ''}?q=${encodeURIComponent(q)}">
+        <div class="schead"><div class="grow"><div class="lbl">${r.pkg ? `<span class="pill b">${t('Paquete')} ${esc(r.pkgCode)}</span> ` : ''}${esc(devEs(r.dev))} · ${t('Nodo {n}', { n: r.node })} · ${esc(tx(r.nodeName))}</div><div class="cause">${esc(tx(r.cause))}</div></div>
         ${critBadge(critOf(r.rs || []))}</div></a>`).join('')}`).join('')
       : `<div class="empty">${t('Sin coincidencias en las unidades publicadas.')}</div>`);
 }
 
-async function showUnit(id, params) {
+// Documentos HAZOP de la unidad: el principal y el de cada paquete. El abierto queda resaltado.
+function docBar(u, cur) {
+  const pdf = d => d.hasPdf ? `<a class="docpdf" href="/api/units/${encodeURIComponent(d.id)}/pdf" download title="${t('Descargar el documento HAZOP publicado (PDF)')}" aria-label="${t('Descargar')} ${esc(d.code)}">⬇ PDF</a>` : '';
+  const card = (d, main) => `<div class="doccard ${main ? 'main' : 'pkg'}${d.id === cur ? ' on' : ''}">
+    <a class="docopen" href="#/u/${esc(u.id)}${main ? '' : '/' + esc(d.id)}"${d.id === cur ? ' aria-current="page"' : ''}>
+      <span class="doccode">${esc(d.code)}</span><span class="docname">${esc(d.name)}</span>
+      <span class="docmeta">${t('{n} nodos', { n: d.stats.nodes })} · ${t('{n} causas', { n: d.stats.causes })}${d.stats.high ? ` · <b>${t('{n} riesgo 1–2', { n: d.stats.high })}</b>` : ''} · ${esc(fmtRev(d.revision))}</span></a>${pdf(d)}</div>`;
+  return `<section class="docbar" aria-label="${t('Documentos HAZOP de la unidad')}">
+    <div class="docgrp"><h3><span class="dockind main">${t('HAZOP principal')}</span></h3>${u.published ? card(u, true) : `<div class="doccard none">${t('HAZOP principal pendiente de carga')}</div>`}</div>
+    <div class="docgrp grow"><h3><span class="dockind pkg">${t('HAZOP de paquetes ({n})', { n: u.packages.length })}</span></h3><div class="docgrid">${u.packages.map(p => card(p, false)).join('')}</div></div></section>`;
+}
+
+// #/u/<unidad> = HAZOP principal · #/u/<unidad>/<paquete> = HAZOP del paquete
+async function showUnit(uid, pkg, params) {
+  let u, id;
   try {
+    if (!units.length || currentDoc === null) units = await api('/api/units');
+    u = units.find(x => x.id === uid);
+    if (!u) throw new Error(t('Unidad no encontrada.'));
+    id = pkg || (u.published || !u.packages.length ? uid : u.packages[0].id);   // sin HAZOP principal se abre el primer paquete
     if (!unitCache.has(id)) {
+      closeViewer(); viewer = null; currentDoc = null;
       app.innerHTML = `<div class="empty">${t('Cargando HAZOP…')}</div>`;
-      const [d, sif] = await Promise.all([api('/api/units/' + encodeURIComponent(id)), api('/api/units/' + encodeURIComponent(id) + '/sif').catch(() => null)]);
-      unitCache.set(id, { ...d, sif });
-    } else if (currentUnit !== id) {
-      // Los documentos SIF pueden cargarse mientras la página está abierta: se vuelven a pedir al entrar a la unidad
-      const sif = await api('/api/units/' + encodeURIComponent(id) + '/sif').catch(() => null);
-      if (sif) unitCache.get(id).sif = sif;
+      unitCache.set(id, await api('/api/units/' + encodeURIComponent(id)));
     }
-  } catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)} · <a href="#/">${t('Volver')}</a></div>`; return; }
-  const d = unitCache.get(id);
+    // Las SIF son de la unidad y se muestran con su HAZOP principal. Pueden cargarse mientras la página está
+    // abierta: se vuelven a pedir al entrar.
+    if (id === uid && currentDoc !== id) {
+      const sif = await api('/api/units/' + encodeURIComponent(id) + '/sif').catch(() => null);
+      const c = unitCache.get(id); if (sif || c.sif === undefined) c.sif = sif;
+    }
+  } catch (e) { closeViewer(); viewer = null; currentDoc = null; app.innerHTML = `<div class="empty">${esc(e.message)} · <a href="#/">${t('Volver')}</a></div>`; return; }
+  // Mientras cargaba se abrió otra página: no se dibuja esta
+  const now = parseHash().parts; if (now[0] !== 'u' || now[1] !== uid || (now[2] || '') !== (pkg || '')) return;
+  const d = unitCache.get(id), isPkg = id !== uid;
   const q = params.get('q') || '';
-  if (currentUnit === id && viewer) { if (q !== viewer.state.q) viewer.setQuery(q); qInput.value = q; return; }
-  currentUnit = id;
+  if (currentDoc === id && viewer) { if (q !== viewer.state.q) viewer.setQuery(q); qInput.value = q; return; }
+  closeViewer();
+  currentDoc = id;
+  const base = `#/u/${uid}${isPkg ? '/' + id : ''}`;
   crumbs.classList.remove('hidden');
-  crumbs.innerHTML = `<a href="#/">${t('Unidades')}</a> › <b>${esc(d.unit.code)}</b> ${esc(d.unit.name)} <span class="doc">· ${esc(d.unit.docTitle || '')} · ${esc(fmtRev(d.unit.revision))}</span>`;
+  crumbs.innerHTML = `<a href="#/">${t('Unidades')}</a> › ${isPkg ? `<a href="#/u/${esc(uid)}">${esc(u.code)}</a> › ${t('Paquete')} ` : ''}<b>${esc(d.unit.code)}</b> ${esc(d.unit.name)} <span class="doc">· ${esc(d.unit.docTitle || '')} · ${esc(fmtRev(d.unit.revision))}</span>`;
   qInput.placeholder = t('Buscar en {u}… equipo, instrumento o texto', { u: d.unit.code });
   qInput.value = q;
-  viewer = createViewer(app, structuredClone({ nodes: d.nodes, scenarios: d.scenarios, equipment: d.equipment, sif: d.sif }), {
-    sifDocUrl: (doc, page) => `/api/units/${encodeURIComponent(id)}/sif/docs/${encodeURIComponent(doc)}#page=${page || 1}`,
+  app.innerHTML = `${u.packages.length ? docBar(u, id) : ''}<div></div>`;
+  vroot = app.lastElementChild;
+  viewer = createViewer(vroot, structuredClone({ nodes: d.nodes, scenarios: d.scenarios, equipment: d.equipment, ...(isPkg ? {} : { sif: d.sif }) }), {
+    sifDocUrl: (doc, page) => `/api/units/${encodeURIComponent(uid)}/sif/docs/${encodeURIComponent(doc)}#page=${page || 1}`,
     initial: { q, node: +params.get('node') || undefined },
-    unit: d.unit,
-    onQuery: v => { qInput.value = v; history.replaceState(null, '', `#/u/${id}${v ? '?q=' + encodeURIComponent(v) : ''}`); },
-    onQueryCleared: () => { qInput.value = ''; history.replaceState(null, '', `#/u/${id}`); },
+    unit: isPkg ? { ...d.unit, code: `${u.code} · ${d.unit.code}` } : d.unit,
+    onQuery: v => { qInput.value = v; history.replaceState(null, '', `${base}${v ? '?q=' + encodeURIComponent(v) : ''}`); },
+    onQueryCleared: () => { qInput.value = ''; history.replaceState(null, '', base); },
   });
 }
 

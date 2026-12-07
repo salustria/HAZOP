@@ -22,9 +22,10 @@ function revInfo(r) {
 const REV_COLS = 'id, unit_id, status, pdf_path, original_name, revision, doc_title, uploaded_at, uploaded_by, published_at, published_by, replaced_at, unpublished, stats, warnings';
 
 // ---------- unidades ----------
+// Lista plana: unidades de proceso y sus paquetes (parent = id de la unidad a la que pertenecen)
 export async function listUnits() {
   const [{ rows: units }, { rows: revs }] = await Promise.all([
-    query('select id, code, name, area from units order by code'),
+    query('select id, code, name, area, parent_id as parent from units order by code'),
     query(`select ${REV_COLS} from hazop_revisions order by coalesce(replaced_at, published_at, uploaded_at) desc`),
   ]);
   return units.map(u => {
@@ -36,7 +37,7 @@ export async function listUnits() {
   });
 }
 export async function getUnit(id) {
-  const { rows: [u] } = await query('select id, code, name, area from units where id = $1', [id]);
+  const { rows: [u] } = await query('select id, code, name, area, parent_id as parent from units where id = $1', [id]);
   if (!u) return null;
   const { rows } = await query(`select ${REV_COLS} from hazop_revisions where unit_id = $1 and status in ('draft', 'published')`, [id]);
   return { ...u, published: revInfo(rows.find(r => r.status === 'published')), draft: revInfo(rows.find(r => r.status === 'draft')) };
@@ -45,14 +46,22 @@ export async function createUnit({ id, code, name, area }) {
   const { rowCount } = await query('insert into units (id, code, name, area) values ($1, $2, $3, $4) on conflict (id) do nothing', [id, code, name, area]);
   return rowCount === 1;
 }
+// Paquete de una unidad: lo crea si no existe (mismo código = mismo paquete). Devuelve { id, created }.
+export async function ensurePackage(parent, { id, code, name, area }) {
+  const { rowCount } = await query('insert into units (id, code, name, area, parent_id) values ($1, $2, $3, $4, $5) on conflict (id) do nothing', [id, code, name, area, parent]);
+  return { id, created: rowCount === 1 };
+}
+// Quita un paquete recién creado que se quedó sin ningún HAZOP (carga fallida)
+export const dropEmptyPackage = id => query('delete from units u where id = $1 and parent_id is not null and not exists (select 1 from hazop_revisions r where r.unit_id = u.id)', [id]);
 export async function updateUnit(id, fields) {
   const { rowCount } = await query('update units set name = coalesce($2, name), area = coalesce($3, area) where id = $1', [id, fields.name ?? null, fields.area ?? null]);
   return rowCount === 1;
 }
-// Borra la unidad con todo lo suyo. Devuelve las rutas de PDF a eliminar del Storage, o null si no existía.
+// Borra la unidad con todo lo suyo (incluidos sus paquetes). Devuelve las rutas de PDF a eliminar del Storage, o null si no existía.
 export async function deleteUnit(id) {
   return tx(async c => {
-    const { rows: pdfs } = await c.query(`select pdf_path from hazop_revisions where unit_id = $1 union all select pdf_path from sif_documents where unit_id = $1`, [id]);
+    const { rows: pdfs } = await c.query(`with u as (select id from units where id = $1 or parent_id = $1)
+      select pdf_path from hazop_revisions where unit_id in (select id from u) union all select pdf_path from sif_documents where unit_id in (select id from u)`, [id]);
     const { rowCount } = await c.query('delete from units where id = $1', [id]);
     return rowCount ? pdfs.map(r => r.pdf_path).filter(Boolean) : null;
   });

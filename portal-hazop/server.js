@@ -12,17 +12,15 @@ import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { parsePhaworks } from './parser/phaworks.js';
 import { pool, query, ensureSchema, audit } from './lib/db.js';
-import { ensureBucket, putPdf, getPdf, removePdfs } from './lib/storage.js';
+import { ensureBucket, getPdf, removePdfs } from './lib/storage.js';
 import * as hazop from './lib/hazop-store.js';
+import { slug, fail, loadDraft, loadPackage } from './lib/hazop-upload.js';
 import { sifStore as SIF } from './lib/sif-store.js';
 
 requireEnv('DATABASE_URL', 'SUPABASE_URL', 'SUPABASE_SERVICE_KEY', 'SESSION_SECRET');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-const slug = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-const fail = (status, message) => Object.assign(new Error(message), { status });
 
 // ---------- caché de lo publicado + índice de búsqueda global ----------
 // Los datos publicados cambian solo al publicar/despublicar, así que se guardan en memoria.
@@ -32,18 +30,20 @@ let searchIndex = [];
 const critLevel = s => { const rs = s.cons.map(c => +c.risk).filter(r => r >= 1 && r <= 5); return rs.length ? Math.min(...rs) : 0; };
 const highCount = {}; // causas con riesgo crítico 1–2 por unidad (se recalcula desde los datos publicados)
 async function rebuildIndex() {
-  const units = (await hazop.listUnits()).filter(u => u.published);
+  const all = await hazop.listUnits(), byId = new Map(all.map(u => [u.id, u]));
+  const units = all.filter(u => u.published);
   const loaded = await Promise.all(units.map(async u => ({ unit: u, data: await hazop.loadRevisionData(u.published.id) })));
   const idx = [];
   published.clear();
   for (const { unit: u, data: d } of loaded) {
     if (!d) continue;
     published.set(u.id, { unit: u, data: d });
+    const top = u.parent ? byId.get(u.parent) : u;   // los resultados de un paquete se muestran en su unidad
     const nodeName = Object.fromEntries(d.nodes.map(n => [n.id, n.name]));
     highCount[u.id] = d.scenarios.filter(s => { const c = critLevel(s); return c && c <= 2; }).length;
     for (const s of d.scenarios) {
       const txt = [s.cause, s.notes, ...s.cons.map(c => c.text), ...s.cons.flatMap(c => c.sg.map(g => g.text)), nodeName[s.node]].join(' ');
-      idx.push({ unit: u.id, unitCode: u.code, unitName: u.name, node: s.node, nodeName: nodeName[s.node], id: s.id, dev: s.dev, cause: s.cause,
+      idx.push({ unit: top.id, unitCode: top.code, unitName: top.name, ...(u.parent ? { pkg: u.id, pkgCode: u.code } : {}), node: s.node, nodeName: nodeName[s.node], id: s.id, dev: s.dev, cause: s.cause,
         rs: s.cons.filter(c => +c.risk).map(c => ({ risk: +c.risk, sev: c.sev, lik: c.lik })), crit: critLevel(s), hay: txt.toLowerCase(), hayN: txt.toLowerCase().replace(/[^a-z0-9]/g, '') });
     }
   }
@@ -88,16 +88,21 @@ const requireAdmin = (req, res, next) => {
 };
 
 // ---------- API pública (sin login) ----------
+// Cada unidad trae su HAZOP principal y, en "packages", los HAZOP de sus paquetes publicados
+const pubInfo = u => ({ id: u.id, code: u.code, name: u.name, area: u.area, published: !!u.published,
+  revision: u.published?.revision, docTitle: u.published?.docTitle, publishedAt: u.published?.at, hasPdf: !!u.published?.file, stats: u.published && { ...u.published.stats, high: highCount[u.id] ?? u.published.stats?.high } });
 app.get('/api/units', async (req, res) => {
-  res.json((await hazop.listUnits()).map(u => ({ id: u.id, code: u.code, name: u.name, area: u.area, published: !!u.published,
-    revision: u.published?.revision, docTitle: u.published?.docTitle, publishedAt: u.published?.at, hasPdf: !!u.published?.file, stats: u.published && { ...u.published.stats, high: highCount[u.id] ?? u.published.stats?.high } })));
+  const all = await hazop.listUnits();
+  res.json(all.filter(u => !u.parent).map(u => ({ ...pubInfo(u), packages: all.filter(p => p.parent === u.id && p.published).map(pubInfo) })));
 });
+// ¿La unidad se ve en la consulta? Basta con su HAZOP principal o el de alguno de sus paquetes
+const visible = id => published.has(id) || [...published.values()].some(p => p.unit.parent === id);
 app.get('/api/units/:id', (req, res) => {
   const p = published.get(req.params.id);
   if (!p) return res.status(404).json({ error: 'Unidad no encontrada o sin HAZOP publicado' });
   const u = p.unit;
   res.set('Cache-Control', 'public, max-age=300');
-  res.json({ unit: { id: u.id, code: u.code, name: u.name, area: u.area, revision: u.published.revision, docTitle: u.published.docTitle, publishedAt: u.published.at }, ...p.data });
+  res.json({ unit: { id: u.id, parent: u.parent, code: u.code, name: u.name, area: u.area, revision: u.published.revision, docTitle: u.published.docTitle, publishedAt: u.published.at }, ...p.data });
 });
 // Descarga pública del PDF de la revisión publicada (borradores e historial siguen siendo privados)
 app.get('/api/units/:id/pdf', async (req, res) => {
@@ -109,13 +114,13 @@ app.get('/api/units/:id/pdf', async (req, res) => {
 });
 // SIF de la unidad (unión de SRS + verificaciones SIL cargadas) y sus documentos fuente
 app.get('/api/units/:id/sif', async (req, res) => {
-  if (!published.has(req.params.id)) return res.status(404).json({ error: 'Unidad no encontrada o sin HAZOP publicado' });
+  if (!visible(req.params.id)) return res.status(404).json({ error: 'Unidad no encontrada o sin HAZOP publicado' });
   res.set('Cache-Control', 'public, max-age=300');
   res.json(await SIF.view(req.params.id));
 });
 // Documento SIF en el visor de PDF del navegador (se abre en la página indicada con #page=N)
 app.get('/api/units/:id/sif/docs/:doc', async (req, res) => {
-  const f = published.has(req.params.id) && await SIF.pdf(req.params.id, req.params.doc);
+  const f = visible(req.params.id) && await SIF.pdf(req.params.id, req.params.doc);
   if (!f) return res.status(404).json({ error: 'Documento no disponible' });
   const name = ([f.doc.number, f.doc.revision].filter(Boolean).join(' ') || f.doc.title || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').trim().slice(0, 150) || 'documento-sif';
   res.removeHeader('Content-Security-Policy');   // la CSP del portal bloquea el visor de PDF integrado del navegador
@@ -181,30 +186,23 @@ app.delete('/api/admin/units/:id', requireAdmin, async (req, res) => {
 });
 
 // Carga de PDF -> se procesa y queda como BORRADOR para revisión antes de publicar
-app.post('/api/admin/units/:id/upload', requireAdmin, upload.single('pdf'), async (req, res) => {
-  let key;
+const uploadRoute = handler => async (req, res) => {
   try {
     const u = await hazop.getUnit(req.params.id);
     if (!u) throw fail(404, 'Unidad no existe');
     if (!req.file) throw fail(400, 'Adjunte un archivo PDF');
-    const buf = req.file.buffer;
-    if (buf.subarray(0, 5).toString() !== '%PDF-') throw fail(400, 'El archivo no es un PDF válido');
-    const data = await parsePhaworks(buf);
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    key = `hazop/${u.id}/${u.id}_${stamp}.pdf`;
-    await putPdf(key, buf); // el PDF original se conserva (privado) para trazabilidad
-    const { draft, oldPdf } = await hazop.saveDraft(u.id, data, { pdfPath: key, original: req.file.originalname.slice(0, 200),
-      revision: String(req.body.revision || data.meta.revision || '').slice(0, 60), docTitle: String(req.body.docTitle || data.meta.title || '').slice(0, 200), by: req.session.user });
-    key = null;
-    if (oldPdf) await removePdfs([oldPdf]); // el borrador anterior se descarta
-    audit(req.session.user, 'CARGA_PDF', `${u.id} ${req.file.originalname} causas=${data.stats.causes}`);
-    res.json({ draft, meta: data.meta });
+    res.json(await handler(u, req.file.buffer, { original: originalName(req.file), revision: req.body.revision, docTitle: req.body.docTitle, code: req.body.code, name: req.body.name, by: req.session.user }));
   } catch (e) {
-    if (key) await removePdfs([key]);
     if (!e.status) console.error(e);
     res.status(e.status || 422).json({ error: e.message || 'No se pudo procesar el PDF' });
   }
-});
+};
+// multer entrega el nombre en latin1: se recuperan las tildes
+const originalName = f => { const n = Buffer.from(f.originalname, 'latin1').toString('utf8'); return n.includes('\ufffd') ? f.originalname : n; };
+// HAZOP principal de la unidad, o nueva revisión de un paquete ya creado
+app.post('/api/admin/units/:id/upload', requireAdmin, upload.single('pdf'), uploadRoute(loadDraft));
+// HAZOP de un paquete: se guarda dentro de la unidad y no toca su HAZOP principal
+app.post('/api/admin/units/:id/packages', requireAdmin, upload.single('pdf'), uploadRoute(loadPackage));
 app.get('/api/admin/units/:id/draft', requireAdmin, async (req, res) => {
   const u = await hazop.getUnit(req.params.id);
   const d = u?.draft && await hazop.loadRevisionData(u.draft.id);

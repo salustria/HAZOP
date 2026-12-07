@@ -41,18 +41,22 @@ function status(u) {
   return s.join(' ');
 }
 function drawUnits() {
-  const pub = units.filter(u => u.published).length, dr = units.filter(u => u.draft).length;
-  $('kpis').innerHTML = `<div class="stat"><b>${units.length}</b><span>unidades registradas</span></div>
+  const tops = units.filter(u => !u.parent);
+  const pub = tops.filter(u => u.published).length, dr = units.filter(u => u.draft).length, npk = units.length - tops.length;
+  $('kpis').innerHTML = `<div class="stat"><b>${tops.length}</b><span>unidades registradas</span></div>
     <div class="stat" style="box-shadow:inset 4px 0 0 var(--ok)"><b>${pub}</b><span>publicadas</span></div>
     <div class="stat" style="box-shadow:inset 4px 0 0 var(--warn)"><b>${dr}</b><span>borradores por revisar</span></div>
-    <div class="stat"><b>${units.length - pub}</b><span>sin publicar</span></div>`;
+    <div class="stat"><b>${tops.length - pub}</b><span>sin publicar</span></div>
+    <div class="stat" style="box-shadow:inset 4px 0 0 #2f5f9e"><b>${npk}</b><span>HAZOP de paquetes</span></div>`;
   const t = $('filter').value.toLowerCase(), sf = $('statusFilter').value;
-  const list = units.filter(u => (!t || (u.code + ' ' + u.name + ' ' + u.area).toLowerCase().includes(t)) &&
+  // Cada paquete va debajo de su unidad
+  const list = tops.flatMap(u => [u, ...units.filter(p => p.parent === u.id)]).filter(u => (!t || (u.code + ' ' + u.name + ' ' + u.area).toLowerCase().includes(t)) &&
     (!sf || (sf === 'pub' && u.published) || (sf === 'draft' && u.draft) || (sf === 'none' && !u.published && !u.draft)));
   $('rows').innerHTML = list.map(u => {
     const p = u.published, d = u.draft;
-    return `<tr>
-      <td><b style="font-family:ui-monospace,Consolas,monospace">${esc(u.code)}</b></td>
+    const k = u.parent && units.find(x => x.id === u.parent);   // unidad a la que pertenece el paquete
+    return `<tr${k ? ' class="pkgrow"' : ''}>
+      <td><b style="font-family:ui-monospace,Consolas,monospace">${k ? '↳ ' : ''}${esc(u.code)}</b>${k ? `<div><span class="pill b" title="Paquete de ${esc(k.code)}">Paquete</span></div>` : ''}</td>
       <td>${esc(u.name)}${d ? `<div class="meta">Borrador: ${esc(d.original)} · ${fmtDate(d.at)} · ${d.stats.causes} causas${d.warnings?.length ? ` · <b style="color:var(--warn)">${d.warnings.length} advertencia(s)</b>` : ''}</div>` : ''}</td>
       <td class="hide-m">${esc(u.area || '')}</td>
       <td>${status(u)}</td>
@@ -61,9 +65,10 @@ function drawUnits() {
       <td><div class="actions">
         ${d ? `<button class="btn" data-a="preview" data-id="${u.id}">Revisar borrador</button><button class="btn primary" data-a="publish" data-id="${u.id}">Publicar</button><button class="btn" data-a="discard" data-id="${u.id}">Descartar</button>`
             : `<button class="btn primary" data-a="upload" data-id="${u.id}">${p ? 'Cargar nueva revisión' : 'Cargar PDF'}</button>`}
-        ${p ? `<a class="btn" href="./#/u/${esc(u.id)}" target="_blank">Ver</a><button class="btn" data-a="unpublish" data-id="${u.id}">Retirar</button>` : ''}
-        <button class="btn" data-a="sif" data-id="${u.id}" title="Cargar la SRS y las verificaciones SIL de la unidad (pestaña SIF de la consulta)">Documentos SIF</button>
-        <button class="btn danger" data-a="delete" data-id="${u.id}" title="Eliminar unidad">🗑</button>
+        ${p ? `<a class="btn" href="./#/u/${k ? esc(k.id) + '/' : ''}${esc(u.id)}" target="_blank">Ver</a><button class="btn" data-a="unpublish" data-id="${u.id}">Retirar</button>` : ''}
+        ${k ? '' : `<button class="btn" data-a="pkgs" data-id="${u.id}" title="Cargar el HAZOP de los paquetes de esta unidad. No reemplaza al HAZOP principal">+ Paquetes</button>
+        <button class="btn" data-a="sif" data-id="${u.id}" title="Cargar la SRS y las verificaciones SIL de la unidad (pestaña SIF de la consulta)">Documentos SIF</button>`}
+        <button class="btn danger" data-a="delete" data-id="${u.id}" title="${k ? 'Eliminar paquete' : 'Eliminar unidad'}">🗑</button>
       </div></td></tr>`;
   }).join('') || `<tr><td colspan="7" class="empty">${units.length ? 'Ninguna unidad coincide con el filtro.' : 'Aún no hay unidades. Use “+ Nueva unidad” o “Importar lista de unidades”.'}</td></tr>`;
 }
@@ -74,12 +79,13 @@ $('rows').onclick = async e => {
   try {
     switch (b.dataset.a) {
       case 'upload': return uploadModal(u);
+      case 'pkgs': return packagesModal(u);
       case 'sif': return sifModal(u);
       case 'preview': return openPreview(u);
       case 'publish': if (await confirmBox(`¿Publicar el HAZOP de ${u.code}?`, `Quedará visible para todo el personal en la consulta operativa${u.published ? ' y reemplazará la revisión publicada actualmente' : ''}.`, 'Publicar')) { await api(`/api/admin/units/${u.id}/publish`, { method: 'POST' }); await loadUnits(); } break;
-      case 'discard': if (await confirmBox('¿Descartar el borrador?', 'El PDF cargado se conserva en el servidor, pero el borrador no se publicará.', 'Descartar')) { await api(`/api/admin/units/${u.id}/discard`, { method: 'POST' }); await loadUnits(); } break;
+      case 'discard': if (await confirmBox('¿Descartar el borrador?', 'El borrador y su PDF se eliminan. Lo publicado no cambia.', 'Descartar')) { await api(`/api/admin/units/${u.id}/discard`, { method: 'POST' }); await loadUnits(); } break;
       case 'unpublish': if (await confirmBox(`¿Retirar ${u.code} de la consulta?`, 'Los operadores dejarán de verlo hasta que publique otra versión.', 'Retirar')) { await api(`/api/admin/units/${u.id}/unpublish`, { method: 'POST' }); await loadUnits(); } break;
-      case 'delete': if (await confirmBox(`¿Eliminar la unidad ${u.code}?`, 'Se elimina del catálogo y de la consulta. Los PDF originales se conservan en el servidor (carpeta data/pdf).', 'Eliminar')) { await api(`/api/admin/units/${u.id}`, { method: 'DELETE' }); await loadUnits(); } break;
+      case 'delete': if (await confirmBox(`¿Eliminar ${u.parent ? 'el paquete' : 'la unidad'} ${u.code}?`, `Se elimina del catálogo y de la consulta, con sus PDF e historial${units.some(p => p.parent === u.id) ? ' y todos sus paquetes' : ''}. No se puede deshacer.`, 'Eliminar')) { await api(`/api/admin/units/${u.id}`, { method: 'DELETE' }); await loadUnits(); } break;
     }
   } catch (err) { alertBox('No se pudo completar la acción', err.message); }
 };
@@ -188,8 +194,46 @@ async function sifModal(u) {
   try { await draw(); } catch (err) { m.querySelector('#sifDocs').innerHTML = `<div class="msg err">${esc(err.message)}</div>`; }
 }
 
+// ---------- HAZOP de paquetes ----------
+// Uno o varios PDF. Cada uno queda como borrador de su paquete, debajo de la unidad; el HAZOP principal no cambia.
+function packagesModal(u) {
+  const m = openModal(`<h3>HAZOP de paquetes · ${esc(u.code)}</h3>
+    <p class="meta">Se muestran dentro de ${esc(u.code)}, separados del HAZOP principal, que <b>no se reemplaza</b>. El código y el nombre se toman del PDF. Si el paquete ya existe, queda como nueva revisión.</p>
+    <div class="drop" id="drop"><b>Arrastre aquí uno o varios PDF</b><br>o haga clic para seleccionarlos</div>
+    <input type="file" id="file" accept="application/pdf,.pdf" multiple class="hidden">
+    <details><summary class="meta">Indicar código y nombre (solo al cargar un archivo)</summary>
+      <div class="field" style="margin-top:8px"><label>Código del paquete</label><input id="pcode" maxlength="60" placeholder="ej. FCC-H-002"></div>
+      <div class="field"><label>Nombre</label><input id="pname" maxlength="120" placeholder="ej. Generador de vapor de gases de combustión"></div></details>
+    <div class="progress hidden" id="prog"><div></div></div><div class="msg" id="upMsg"></div><div id="out"></div>
+    <div class="toolbar" style="justify-content:flex-end;margin:10px 0 0"><button class="btn" data-x>Cerrar</button></div>`);
+  const msg = m.querySelector('#upMsg'), prog = m.querySelector('#prog'), bar = prog.firstElementChild, out = m.querySelector('#out');
+  let busy = false;
+  const upload = async files => {
+    files = [...files].filter(f => /\.pdf$/i.test(f.name)); if (!files.length || busy) return;
+    busy = true; prog.classList.remove('hidden'); out.innerHTML = ''; let ok = 0;
+    for (const [i, f] of files.entries()) {
+      msg.className = 'msg'; msg.textContent = `Procesando ${i + 1} de ${files.length}: ${f.name}…`; bar.style.width = (i / files.length * 100) + '%';
+      const fd = new FormData();
+      if (files.length === 1) { fd.append('code', m.querySelector('#pcode').value); fd.append('name', m.querySelector('#pname').value); }
+      fd.append('pdf', f);
+      try {
+        const j = await api(`/api/admin/units/${u.id}/packages`, { method: 'POST', body: fd }), s = j.draft.stats; ok++;
+        out.insertAdjacentHTML('beforeend', `<div class="infobox" style="margin-top:8px"><b>${esc(j.package.code)}</b> · ${esc(j.package.name)}<br>${s.nodes} nodos · ${s.causes} causas · ${s.safeguards} salvaguardas${j.package.created ? '' : ' · nueva revisión'}${j.draft.warnings.length ? `<div style="color:var(--warn)">${j.draft.warnings.map(esc).join('<br>')}</div>` : ''}</div>`);
+      } catch (err) { out.insertAdjacentHTML('beforeend', `<div class="warnbox" style="margin-top:8px">${esc(f.name)}: ${esc(err.message)}</div>`); }
+    }
+    busy = false; prog.classList.add('hidden'); msg.className = ok === files.length ? 'msg ok' : 'msg err';
+    msg.textContent = `${ok} de ${files.length} cargado(s) como borrador. Revíselos y publíquelos en la lista de unidades.`;
+    loadUnits();
+  };
+  const drop = m.querySelector('#drop'), input = m.querySelector('#file');
+  drop.onclick = () => input.click(); input.onchange = () => { upload(input.files); };
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); }; drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); upload(e.dataTransfer.files); };
+  m.querySelector('[data-x]').onclick = closeModal;
+}
+
 function uploadModal(u) {
-  const m = openModal(`<h3>Cargar HAZOP · ${esc(u.code)}</h3><p class="meta">${esc(u.name)} — PDF exportado desde PHAWorks (hojas de trabajo HAZOP/SIL con texto, no escaneado).</p>
+  const m = openModal(`<h3>Cargar HAZOP · ${esc(u.code)}</h3><p class="meta">${esc(u.name)} — PDF exportado desde PHAWorks (hojas de trabajo HAZOP/SIL con texto, no escaneado).${u.parent ? '' : ' Este es el <b>HAZOP principal</b>; para los paquetes de la unidad use “+ Paquetes”.'}</p>
     <div class="drop" id="drop"><b>Arrastre aquí el PDF</b><br>o haga clic para seleccionarlo<br><span id="fname" class="meta"></span></div>
     <input type="file" id="file" accept="application/pdf,.pdf" class="hidden">
     <div class="field"><label>Revisión del estudio</label><input id="rev" maxlength="60" placeholder="ej. Rev. 01 — Actualización 2026 (si se deja vacío se toma del PDF)"></div>
